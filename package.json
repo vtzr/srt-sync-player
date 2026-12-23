@@ -1,0 +1,12 @@
+{
+  "name": "srt-sync-player",
+  "version": "1.0.0",
+  "description": "Local video player that syncs external SRT subtitles by listening to the audio track",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

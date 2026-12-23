@@ -1,0 +1,16 @@
+node_modules/
+*.log
+logs/
+.env*
+*.pem
+*.key
+*.srt
+*.mkv
+*.mp4
+*.mov
+*.webm
+*.wav
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
