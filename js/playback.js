@@ -26,6 +26,7 @@ let pendingFrameTime = null;
 let positionSavedAt = 0;
 let audioCheckedFor = null;
 
+const VOLUME_KEY = 'volume';
 const positionKey = () => `position|${session.videoFile.name}|${session.videoFile.size}`;
 
 function togglePlayback(shouldPlay = video.paused) {
@@ -109,20 +110,31 @@ function invalidateSubtitles() {
   renderedSubtitles = null;
 }
 
+const findActiveCues = (cues, videoMs) =>
+  cues.filter((cue) => !cue.isHidden && cue.shownStart <= videoMs && videoMs < cue.shownEnd);
+
+function renderSubtitles(first, second, isPreviewing) {
+  const isSecondOnTop = resolveStyle(appearance.preset).second === 'top';
+  const preview = [{ raw: 'Sample subtitle\nwith two lines' }];
+  const secondPreview = session.tracks[1].cues.length ? [{ raw: 'Second subtitle' }] : [];
+  const top = first.filter((cue) => cue.isTop);
+  const bottom = isPreviewing ? preview : first.filter((cue) => !cue.isTop);
+  const secondLine = { cues: isPreviewing ? secondPreview : second, isSecond: true };
+  renderCues(byId('subtitles-top'), [{ cues: top }, ...(isSecondOnTop ? [secondLine] : [])]);
+  renderCues(byId('subtitles-bottom'), [...(isSecondOnTop ? [] : [secondLine]), { cues: bottom }]);
+}
+
 function updateSubtitles(videoMs) {
-  const active = session.cues.filter((cue) => !cue.isHidden && cue.shownStart <= videoMs && videoMs < cue.shownEnd);
-  const isPreviewing = !active.length && !byId('panel').hidden && !byId('appearance-tab-panel').hidden;
-  const key = `${active.map((cue) => cue.index).join()}|${session.subtitleId}|${isPreviewing}`;
+  const [first, second] = session.tracks.map(({ cues }) => findActiveCues(cues, videoMs));
+  const isAppearanceOpen = !byId('panel').hidden && !byId('appearance-tab-panel').hidden;
+  const isPreviewing = isAppearanceOpen && !first.length && !second.length;
+  const describe = (cues) => cues.map((cue) => cue.index).join();
+  const key = `${describe(first)}|${describe(second)}|${isPreviewing}`;
   if (key !== renderedSubtitles) {
     renderedSubtitles = key;
-    const preview = [{ raw: 'Sample subtitle\nwith two lines' }];
-    renderCues(byId('subtitles-bottom'), isPreviewing ? preview : active.filter((cue) => !cue.isTop));
-    renderCues(
-      byId('subtitles-top'),
-      active.filter((cue) => cue.isTop),
-    );
+    renderSubtitles(first, second, isPreviewing);
   }
-  highlightCues(active, videoMs);
+  highlightCues(isSecondTrack() ? second : first, videoMs);
 }
 
 function updateControls(time) {
@@ -130,9 +142,12 @@ function updateControls(time) {
     lastShownTime = time;
     seekBar.value = time;
     seekBar.style.setProperty('--progress', `${(time / video.duration) * 100 || 0}%`);
-    byId('clock').textContent = `${formatClock(time)} / ${formatClock(video.duration)}`;
+    byId('elapsed').textContent = formatClock(time);
+    byId('duration').textContent = ` / ${formatClock(video.duration)}`;
   }
-  if (!byId('panel').hidden) updateSyncStatus();
+  if (byId('panel').hidden) return;
+  updateSyncStatus();
+  updateReview();
 }
 
 function refresh() {
@@ -160,7 +175,7 @@ function warnAboutSilentVideo() {
   audioCheckedFor = video.src;
   if (video.webkitAudioDecodedByteCount || !video.videoWidth) return;
   showConversionNotice(
-    'No sound was detected. If the video has audio, it is probably AC3 or DTS, which this browser cannot play. This FFmpeg command converts only the audio and copies the video without quality loss. Run it in the video folder:',
+    'No sound was detected. If the video has audio, it is probably AC3, E-AC3 or DTS, which this browser cannot play. This FFmpeg command converts only the audio and copies the video without quality loss. Run it in the video folder:',
     session.videoFile.name,
   );
 }
@@ -168,7 +183,10 @@ function warnAboutSilentVideo() {
 function resumePosition() {
   seekBar.max = video.duration || 1;
   const position = Number(storage.get(positionKey()));
-  if (position > 5 && position < video.duration - 20) video.currentTime = position;
+  if (position > 5 && position < video.duration - 20) {
+    video.currentTime = position;
+    flash(`Resumed at ${formatClock(position)}`);
+  }
   byId('resolution').textContent = video.videoWidth ? `${video.videoWidth} × ${video.videoHeight}` : '';
   if (!video.videoWidth) {
     showNotice('This browser plays the sound but not the picture of this video. Try Microsoft Edge or an H.264 file.');
@@ -187,6 +205,7 @@ for (const type of ['play', 'pause', 'volumechange']) {
     wakeControls();
   });
 }
+video.addEventListener('volumechange', () => storage.setJson(VOLUME_KEY, { level: video.volume, muted: video.muted }));
 video.addEventListener('loadedmetadata', resumePosition);
 video.addEventListener('timeupdate', () => {
   savePosition();
@@ -213,5 +232,10 @@ if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(trackFrame)
 setInterval(() => {
   if (performance.now() - lastAnimationFrame > 120) refresh();
 }, 60);
+const savedVolume = storage.getJson(VOLUME_KEY);
+if (savedVolume?.level >= 0 && savedVolume.level <= 1) {
+  video.volume = savedVolume.level;
+  video.muted = Boolean(savedVolume.muted);
+}
 updateButtons();
 runAnimationLoop();

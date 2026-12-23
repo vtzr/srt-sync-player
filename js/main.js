@@ -3,10 +3,12 @@ const NUDGE_MILLISECONDS = 50;
 const LONG_NUDGE_MILLISECONDS = 500;
 const CLICK_DELAY = 220;
 
-let subtitleRequest = 0;
+const subtitleRequests = [0, 0];
+let pickedTrackIndex = 0;
 let videoUrl = null;
 let clickTimer = 0;
 let dragDepth = 0;
+let wasIdleOnPress = false;
 
 function showPickedFile(pickerId, fileName) {
   const picker = byId(pickerId);
@@ -14,8 +16,8 @@ function showPickedFile(pickerId, fileName) {
   picker.querySelector('.picker-name').textContent = fileName;
   picker.querySelector('.button').textContent = 'Change';
   byId('watch').hidden = !session.videoFile;
-  byId('watch').textContent = session.cues.length ? 'Watch' : 'Watch without subtitles';
-  if (session.videoFile && session.cues.length && !byId('welcome').hidden) enterPlayer();
+  byId('watch').textContent = session.tracks[0].cues.length ? 'Watch' : 'Watch without subtitles';
+  if (session.videoFile && session.tracks[0].cues.length && !byId('welcome').hidden) enterPlayer();
 }
 
 function enterPlayer() {
@@ -33,12 +35,39 @@ function openVideo(file) {
   video.src = videoUrl;
   byId('video-title').textContent = file.name.replace(/\.[^.]+$/, '');
   byId('resolution').textContent = '';
-  restoreAdjustment();
+  restoreAdjustments();
   showPickedFile('pick-video', file.name);
 }
 
-async function openSubtitles(file) {
-  const request = ++subtitleRequest;
+function updateTrackSwitch() {
+  const [first, second] = session.tracks;
+  const hasSecond = second.cues.length > 0;
+  byId('first-track').textContent = first.name;
+  byId('first-track').title = first.name;
+  byId('second-track').textContent = hasSecond ? second.name : '+ Second subtitles';
+  byId('second-track').title = hasSecond ? second.name : 'Show another subtitle file at the same time';
+  byId('first-track').setAttribute('aria-pressed', !isSecondTrack());
+  byId('second-track').setAttribute('aria-pressed', isSecondTrack());
+  byId('remove-second').hidden = !hasSecond;
+}
+
+function selectTrack(index) {
+  if (track !== session.tracks[index]) stopAnalysis();
+  track = session.tracks[index];
+  reviewedCue = null;
+  buildCueList();
+  updateTimeline();
+  updateTrackSwitch();
+}
+
+function removeSecondTrack() {
+  resetTrack(1);
+  selectTrack(0);
+  flash('Second subtitles removed');
+}
+
+async function openSubtitles(file, index = session.tracks.indexOf(track)) {
+  const request = ++subtitleRequests[index];
   let buffer;
   try {
     buffer = await file.arrayBuffer();
@@ -46,40 +75,62 @@ async function openSubtitles(file) {
     showNotice(`"${file.name}" could not be read. Choose the file again.`);
     return;
   }
-  if (request !== subtitleRequest) return;
-  const cues = parseSrt(decodeText(buffer));
+  if (request !== subtitleRequests[index]) return;
+  const cues = parseSubtitles(decodeText(buffer));
+  const target = session.tracks[index];
   if (!cues.length) {
-    const reassurance = session.cues.length ? ' The current subtitles stay open.' : '';
-    showNotice(`No subtitles were found in "${file.name}". Check that it is a valid .srt file.${reassurance}`);
+    const reassurance = target.cues.length ? ' The current subtitles stay open.' : '';
+    showNotice(`No subtitles were found in "${file.name}". Check that it is a valid subtitle file.${reassurance}`);
     return;
   }
-  const isReplacing = session.cues.length > 0;
+  const id = hashBytes(new Uint8Array(buffer));
+  if (session.tracks[1 - index].id === id) {
+    showNotice(`"${file.name}" is already open as the ${index ? 'first' : 'second'} subtitles.`);
+    return;
+  }
+  const isReplacing = target.cues.length > 0;
   hideNotice();
-  Object.assign(session, { cues, subtitleName: file.name, subtitleId: hashBytes(new Uint8Array(buffer)) });
-  buildCueList();
-  restoreAdjustment();
-  showPickedFile('pick-subtitles', file.name);
+  stopAnalysis();
+  Object.assign(target, { cues, id, name: file.name });
+  track = target;
+  loadAdjustment();
   byId('no-subtitles').hidden = true;
   byId('sync-tools').hidden = false;
-  if (isReplacing && !byId('player').hidden) {
-    const hasAdjustment = points.length || baseOffset || audioSync;
-    flash(hasAdjustment ? 'Subtitles changed, timing restored' : 'Subtitles changed');
-  }
+  selectTrack(index);
+  if (index === 0) showPickedFile('pick-subtitles', file.name);
+  if (byId('player').hidden) return;
+  const hasAdjustment = track.points.length || track.baseOffset || track.audioSync;
+  const subject = index ? 'Second subtitles' : 'Subtitles';
+  const action = isReplacing ? 'changed' : 'added';
+  flash(hasAdjustment ? `${subject} ${action}, timing restored` : `${subject} ${action}`);
 }
 
-async function openFiles(files) {
-  for (const file of files) {
-    if (/\.srt$/i.test(file.name)) await openSubtitles(file);
-    else if (file.type.startsWith('video/') || VIDEO_EXTENSIONS.test(file.name)) openVideo(file);
-    else showNotice(`"${file.name}" is not a video or an .srt subtitle file.`);
+async function openFiles(files, trackIndex) {
+  const subtitleFiles = files.filter((file) => SUBTITLE_EXTENSIONS.test(file.name));
+  const videoFiles = files.filter(
+    (file) => !subtitleFiles.includes(file) && (file.type.startsWith('video/') || VIDEO_EXTENSIONS.test(file.name)),
+  );
+  const unknown = files.find((file) => !subtitleFiles.includes(file) && !videoFiles.includes(file));
+  if (videoFiles.length) openVideo(videoFiles[0]);
+  if (subtitleFiles.length === 1) await openSubtitles(subtitleFiles[0], trackIndex);
+  if (subtitleFiles.length > 1) {
+    await openSubtitles(subtitleFiles[1], 1);
+    await openSubtitles(subtitleFiles[0], 0);
   }
+  if (subtitleFiles.length > 2) showNotice('Only two subtitle files can be open at once. The first two were opened.');
+  else if (unknown) showNotice(`"${unknown.name}" is not a video or a subtitle file (.srt, .vtt, .ass or .ssa).`);
+}
+
+function pickSubtitles(index) {
+  pickedTrackIndex = index;
+  byId('subtitle-file').click();
 }
 
 function downloadSubtitles() {
   const link = document.createElement('a');
-  const url = URL.createObjectURL(new Blob(['\ufeff' + serializeSrt(session.cues)], { type: 'application/x-subrip' }));
+  const url = URL.createObjectURL(new Blob(['\ufeff' + serializeSrt(track.cues)], { type: 'application/x-subrip' }));
   link.href = url;
-  link.download = `${session.subtitleName.replace(/\.srt$/i, '')} - synced.srt`;
+  link.download = `${track.name.replace(SUBTITLE_EXTENSIONS, '')} - synced.srt`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
@@ -116,6 +167,9 @@ const SINGLE_SHORTCUTS = {
   f: toggleFullscreen,
   m: toggleMute,
   s: () => togglePanel(),
+  n: markNearestCue,
+  y: confirmPassage,
+  '?': () => toggleHelp(),
 };
 const REPEATABLE_SHORTCUTS = {
   ',': () => stepFrame(-1),
@@ -123,6 +177,7 @@ const REPEATABLE_SHORTCUTS = {
   ';': () => stepFrame(-1),
   '.': () => stepFrame(1),
   '>': () => stepFrame(1),
+  c: (event) => goToPassage(event.shiftKey ? -1 : 1),
   arrowleft: (event) => skipBy(-skipLength(event)),
   arrowright: (event) => skipBy(skipLength(event)),
   arrowup: () => changeVolume(video.volume + 0.05),
@@ -131,9 +186,33 @@ const REPEATABLE_SHORTCUTS = {
   h: (event) => nudgeSubtitles(nudgeLength(event)),
 };
 
+function toggleHelp() {
+  const help = byId('help');
+  if (help.open) help.close();
+  else help.showModal();
+}
+
+function handleEscape(event) {
+  if (!byId('notice').hidden) hideNotice();
+  else if (!byId('panel').hidden) togglePanel(false);
+  else return;
+  event.preventDefault();
+}
+
 function handleShortcut(event) {
-  if (byId('player').hidden || isEditing() || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (byId('player').hidden || isEditing() || byId('help').open) return;
   const key = event.key.toLowerCase();
+  if (key === 'escape') {
+    handleEscape(event);
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && key === 'z' && !event.shiftKey) {
+    event.preventDefault();
+    flash(track.undoStack.length ? 'Undone' : 'Nothing to undo');
+    undoChange();
+    return;
+  }
+  if (event.ctrlKey || event.altKey || event.metaKey) return;
   const action = SINGLE_SHORTCUTS[key] ?? REPEATABLE_SHORTCUTS[key];
   if (!action) return;
   event.preventDefault();
@@ -144,15 +223,21 @@ function handleShortcut(event) {
 }
 
 byId('pick-video').onclick = () => byId('video-file').click();
-for (const id of ['pick-subtitles', 'add-subtitles', 'change-subtitles']) {
-  byId(id).onclick = () => byId('subtitle-file').click();
+byId('pick-subtitles').onclick = () => pickSubtitles(0);
+for (const id of ['add-subtitles', 'change-subtitles']) {
+  byId(id).onclick = () => pickSubtitles(session.tracks.indexOf(track));
 }
-for (const id of ['video-file', 'subtitle-file']) {
-  byId(id).onchange = (event) => {
-    openFiles([...event.target.files]);
-    event.target.value = '';
-  };
-}
+byId('first-track').onclick = () => selectTrack(0);
+byId('second-track').onclick = () => (session.tracks[1].cues.length ? selectTrack(1) : pickSubtitles(1));
+byId('remove-second').onclick = removeSecondTrack;
+byId('video-file').onchange = (event) => {
+  openFiles([...event.target.files]);
+  event.target.value = '';
+};
+byId('subtitle-file').onchange = (event) => {
+  openFiles([...event.target.files], pickedTrackIndex);
+  event.target.value = '';
+};
 byId('watch').onclick = enterPlayer;
 
 byId('play').onclick = () => togglePlayback();
@@ -162,6 +247,11 @@ byId('previous-frame').onclick = () => stepFrame(-1);
 byId('next-frame').onclick = () => stepFrame(1);
 byId('mute').onclick = toggleMute;
 byId('fullscreen').onclick = toggleFullscreen;
+byId('open-help').onclick = toggleHelp;
+byId('close-help').onclick = toggleHelp;
+byId('help').onclick = (event) => {
+  if (event.target === byId('help')) toggleHelp();
+};
 byId('toggle-panel').onclick = () => togglePanel();
 byId('close-panel').onclick = () => togglePanel(false);
 byId('sync-tab').onclick = () => selectTab('sync');
@@ -189,6 +279,7 @@ offsetInput.onkeydown = (event) => {
 
 video.onclick = (event) => {
   clearTimeout(clickTimer);
+  if (event.pointerType === 'touch' && wasIdleOnPress) return;
   if (event.detail < 2) clickTimer = setTimeout(() => togglePlayback(), CLICK_DELAY);
 };
 video.ondblclick = () => {
@@ -196,7 +287,10 @@ video.ondblclick = () => {
   toggleFullscreen();
 };
 stage.onpointermove = wakeControls;
-stage.onpointerdown = wakeControls;
+stage.onpointerdown = () => {
+  wasIdleOnPress = stage.classList.contains('is-idle');
+  wakeControls();
+};
 document.addEventListener('fullscreenchange', () => {
   invalidateSubtitles();
   wakeControls();

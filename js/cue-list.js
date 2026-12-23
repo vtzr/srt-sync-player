@@ -16,21 +16,23 @@ function createCueRow(cue) {
 
 function buildCueList() {
   highlightedCues = '';
-  cueList.replaceChildren(...session.cues.map(createCueRow));
+  cueList.replaceChildren(...track.cues.map(createCueRow));
   cueList.scrollTop = 0;
 }
 
 function updateCueList() {
   const rows = cueList.children;
-  if (rows.length !== session.cues.length) return;
-  const pinned = new Set(points.map((point) => nearestCue(point.fileMs)?.index));
-  session.cues.forEach((cue, i) => {
+  if (rows.length !== track.cues.length) return;
+  const pinned = new Set(track.points.map((point) => nearestCue(point.fileMs)?.index));
+  track.cues.forEach((cue, i) => {
     let note = '';
     if (cue.isHidden) note = ' · outside this video';
     else if (pinned.has(i)) note = ' · sync point';
+    else if (cue.isDoubtful) note = ' · may be off';
     rows[i].querySelector('time').textContent = formatClock(cue.shownStart / 1000) + note;
     rows[i].classList.toggle('is-hidden', cue.isHidden);
     rows[i].classList.toggle('is-pinned', pinned.has(i));
+    rows[i].classList.toggle('is-doubtful', cue.isDoubtful && !cue.isHidden);
   });
 }
 
@@ -47,9 +49,9 @@ function revealHighlightedCue() {
 }
 
 function highlightCues(activeCues, videoMs) {
-  const latest = session.cues.findLast((cue) => !cue.isHidden && cue.shownStart <= videoMs);
+  const latest = track.cues.findLast((cue) => !cue.isHidden && cue.shownStart <= videoMs);
   const highlighted = activeCues.length ? activeCues : [latest].filter(Boolean);
-  const key = `${highlighted.map((cue) => cue.index).join()}|${session.subtitleId}`;
+  const key = `${highlighted.map((cue) => cue.index).join()}|${track.id}`;
   if (key !== highlightedCues) {
     highlightedCues = key;
     cueList.querySelectorAll('.is-current').forEach((row) => row.classList.remove('is-current'));
@@ -74,7 +76,7 @@ cueList.addEventListener('pointermove', () => holdListScroll(1500));
 cueList.addEventListener('click', (event) => {
   const row = event.target.closest('.cue');
   if (!row) return;
-  const cue = session.cues[row.dataset.index];
+  const cue = track.cues[row.dataset.index];
   if (event.target.closest('.cue-remove')) {
     removePoint(cue);
     flash('Sync point removed');

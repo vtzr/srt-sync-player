@@ -3,13 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Watch a local video and sync its SRT subtitles to the audio." />
+    <meta name="description" content="Watch a local video and sync its subtitles to the speech." />
     <title>SRT Sync Player</title>
+    <meta name="theme-color" content="#0c0d10" />
     <link rel="stylesheet" href="css/styles.css" />
   </head>
   <body>
     <input type="file" id="video-file" accept="video/*,.mkv,.mp4,.mov,.webm,.m4v" hidden />
-    <input type="file" id="subtitle-file" accept=".srt" hidden />
+    <input type="file" id="subtitle-file" accept=".srt,.vtt,.ass,.ssa" multiple hidden />
 
     <main id="welcome">
       <div>
@@ -21,7 +22,7 @@
             <span class="button">Choose</span>
           </button>
           <button class="picker" id="pick-subtitles">
-            <span><b>Subtitles</b><span class="picker-name">.srt file</span></span>
+            <span><b>Subtitles</b><span class="picker-name">SRT, VTT, ASS or SSA</span></span>
             <span class="button">Choose</span>
           </button>
         </div>
@@ -83,8 +84,14 @@
             </button>
             <button class="icon-button" id="mute" title="Sound (M)" aria-label="Turn sound on or off"></button>
             <input type="range" id="volume-bar" min="0" max="1" step="0.01" value="1" aria-label="Volume" />
-            <span id="clock">0:00 / 0:00</span>
+            <span id="clock"><span id="elapsed">0:00</span><span id="duration"></span></span>
             <span class="spacer"></span>
+            <button class="icon-button" id="open-help" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+              <svg viewBox="0 0 24 24">
+                <rect x="2.5" y="6" width="19" height="12" rx="2" />
+                <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" />
+              </svg>
+            </button>
             <button id="toggle-panel" title="Subtitles (S)" aria-label="Subtitles" aria-expanded="false">
               <svg width="26" height="26" viewBox="0 0 24 24">
                 <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
@@ -118,6 +125,13 @@
             <button class="button button-primary" id="add-subtitles">Open subtitles</button>
           </div>
           <div id="sync-tools" hidden>
+            <div class="track-switch" role="group" aria-label="Subtitles being edited">
+              <button id="first-track" aria-pressed="true"></button>
+              <button id="second-track" aria-pressed="false">+ Second subtitles</button>
+              <button id="remove-second" title="Remove second subtitles" aria-label="Remove second subtitles" hidden>
+                ×
+              </button>
+            </div>
             <div class="offset-controls">
               <div class="offset-value">
                 <input id="offset-input" inputmode="decimal" value="0.00" aria-label="Offset in seconds" /><span
@@ -136,10 +150,12 @@
             <div class="audio-sync">
               <button class="button button-primary" id="audio-sync">Sync to audio</button>
             </div>
-            <p class="hint">
-              The player listens to the speech and times every line. If a line is still off, pause where it starts and
-              click <b>Now</b>.
-            </p>
+            <div id="review" hidden>
+              <span id="review-status" aria-live="polite"></span>
+              <button class="button" id="review-confirm" title="Looks right (Y)">Looks right</button>
+              <button class="button" id="review-next" title="Check the next passage (C)">Check</button>
+            </div>
+            <p class="hint">If a line is off, pause where it starts and click <b>Now</b> (N).</p>
             <div id="cue-list"></div>
             <div class="panel-footer">
               <button class="button" id="undo" disabled>Undo</button>
@@ -212,10 +228,88 @@
                 step="1" /><output></output
             ></span>
           </div>
+          <div class="setting">
+            <label for="setting-second">Second subtitles</label>
+            <select id="setting-second" data-setting="second">
+              <option value="above">Above the first</option>
+              <option value="top">Top of the screen</option>
+            </select>
+          </div>
           <button class="button" id="appearance-reset">Restore this preset</button>
         </div>
       </aside>
     </div>
+
+    <dialog id="help" tabindex="-1" autofocus aria-labelledby="help-title">
+      <header>
+        <h2 id="help-title">Keyboard shortcuts</h2>
+        <button class="icon-button" id="close-help" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
+      </header>
+      <dl>
+        <div>
+          <dt>Play or pause</dt>
+          <dd><kbd>Space</kbd></dd>
+        </div>
+        <div>
+          <dt>Back or forward 5 s</dt>
+          <dd><kbd>←</kbd><kbd>→</kbd></dd>
+        </div>
+        <div>
+          <dt>Back or forward 10 s</dt>
+          <dd><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></dd>
+        </div>
+        <div>
+          <dt>Previous or next frame</dt>
+          <dd><kbd>,</kbd><kbd>.</kbd></dd>
+        </div>
+        <div>
+          <dt>Volume</dt>
+          <dd><kbd>↑</kbd><kbd>↓</kbd></dd>
+        </div>
+        <div>
+          <dt>Mute</dt>
+          <dd><kbd>M</kbd></dd>
+        </div>
+        <div>
+          <dt>Fullscreen</dt>
+          <dd><kbd>F</kbd></dd>
+        </div>
+        <div>
+          <dt>Subtitle panel</dt>
+          <dd><kbd>S</kbd></dd>
+        </div>
+        <div>
+          <dt>Nearest line starts now</dt>
+          <dd><kbd>N</kbd></dd>
+        </div>
+        <div>
+          <dt>Next passage to check</dt>
+          <dd><kbd>C</kbd></dd>
+        </div>
+        <div>
+          <dt>Previous passage to check</dt>
+          <dd><kbd>Shift</kbd><kbd>C</kbd></dd>
+        </div>
+        <div>
+          <dt>Passage looks right</dt>
+          <dd><kbd>Y</kbd></dd>
+        </div>
+        <div>
+          <dt>Subtitles 0.05 s earlier or later</dt>
+          <dd><kbd>G</kbd><kbd>H</kbd></dd>
+        </div>
+        <div>
+          <dt>Subtitles 0.5 s earlier or later</dt>
+          <dd><kbd>Shift</kbd><kbd>G</kbd><kbd>H</kbd></dd>
+        </div>
+        <div>
+          <dt>Undo</dt>
+          <dd><kbd>Ctrl</kbd><kbd>Z</kbd></dd>
+        </div>
+      </dl>
+    </dialog>
 
     <div id="notice" role="alert" hidden>
       <span id="notice-message"></span>
@@ -229,6 +323,7 @@
     <script src="js/storage.js"></script>
     <script src="js/dom.js"></script>
     <script src="js/srt.js"></script>
+    <script src="js/subtitle-formats.js"></script>
     <script src="js/point-map.js"></script>
     <script src="js/audio-features.js"></script>
     <script src="js/ac3.js"></script>
@@ -237,8 +332,10 @@
     <script src="js/matroska.js"></script>
     <script src="js/mp4.js"></script>
     <script src="js/audio-reader.js"></script>
+    <script src="js/tracks.js"></script>
     <script src="js/sync.js"></script>
     <script src="js/cue-list.js"></script>
+    <script src="js/review.js"></script>
     <script src="js/appearance.js"></script>
     <script src="js/playback.js"></script>
     <script src="js/main.js"></script>

@@ -26,6 +26,26 @@ function dropNextCueNumber(textLines) {
   if (isNumber && (last === 0 || !textLines[last - 1].trim())) textLines.length = last;
 }
 
+function readTiming(timing) {
+  return { start: toMilliseconds(...timing.slice(1, 5)), end: toMilliseconds(...timing.slice(5, 9)) };
+}
+
+function finishCues(cues) {
+  return cues
+    .filter((cue) => cue.raw && toPlainText(cue.raw).trim())
+    .map((cue) => ({ ...cue, end: cue.end > cue.start ? cue.end : cue.start + FALLBACK_CUE_DURATION }))
+    .sort((a, b) => a.start - b.start)
+    .map((cue, index) => ({
+      ...cue,
+      index,
+      isTop: /\{\\an[789]\}/.test(cue.raw),
+      shownStart: cue.start,
+      shownEnd: cue.end,
+      isHidden: false,
+      isDoubtful: false,
+    }));
+}
+
 function parseSrt(text) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const cues = [];
@@ -35,16 +55,9 @@ function parseSrt(text) {
     const textLines = [];
     while (i + 1 < lines.length && !TIMING_PATTERN.test(lines[i + 1])) textLines.push(lines[++i]);
     if (i + 1 < lines.length) dropNextCueNumber(textLines);
-    const raw = textLines.join('\n').trim();
-    if (!raw) continue;
-    const start = toMilliseconds(...timing.slice(1, 5));
-    let end = toMilliseconds(...timing.slice(5, 9));
-    if (end <= start) end = start + FALLBACK_CUE_DURATION;
-    cues.push({ start, end, raw, isTop: /\{\\an[789]\}/.test(raw) });
+    cues.push({ ...readTiming(timing), raw: textLines.join('\n').trim() });
   }
-  return cues
-    .sort((a, b) => a.start - b.start)
-    .map((cue, index) => ({ ...cue, index, shownStart: cue.start, shownEnd: cue.end, isHidden: false }));
+  return finishCues(cues);
 }
 
 const stripOverrides = (raw) => raw.replace(/\{\\[^}]*\}/g, '');
@@ -53,28 +66,37 @@ const toPlainText = (raw) =>
     .replace(/<\/?[a-z][^>]*>/gi, '')
     .replace(/\n/g, ' ');
 
-function renderCues(container, cues) {
-  container.replaceChildren();
-  if (!cues.length) return;
-  const box = document.createElement('span');
-  box.className = 'subtitle-text';
-  container.append(box);
-  cues.forEach((cue, position) => {
-    if (position) box.append('\n');
-    let parent = box;
-    for (const part of stripOverrides(cue.raw).split(/(<\/?[a-z][^>]*>)/i)) {
-      const openTag = /^<([biu])>$/i.exec(part);
-      if (openTag) {
-        const node = document.createElement(openTag[1]);
-        parent.append(node);
-        parent = node;
-      } else if (/^<\/[biu]>$/i.test(part)) {
-        if (parent !== box) parent = parent.parentNode;
-      } else if (!/^<\/?[a-z][^>]*>$/i.test(part)) {
-        parent.append(part);
-      }
+function appendMarkup(box, raw) {
+  let parent = box;
+  for (const part of stripOverrides(raw).split(/(<\/?[a-z][^>]*>)/i)) {
+    const openTag = /^<([biu])>$/i.exec(part);
+    if (openTag) {
+      const node = document.createElement(openTag[1]);
+      parent.append(node);
+      parent = node;
+    } else if (/^<\/[biu]>$/i.test(part)) {
+      if (parent !== box) parent = parent.parentNode;
+    } else if (!/^<\/?[a-z][^>]*>$/i.test(part)) {
+      parent.append(part);
     }
-  });
+  }
+}
+
+function renderCues(container, groups) {
+  container.replaceChildren();
+  for (const { cues, isSecond } of groups) {
+    if (!cues.length) continue;
+    const line = document.createElement('div');
+    const box = document.createElement('span');
+    line.className = isSecond ? 'subtitle-line is-second' : 'subtitle-line';
+    box.className = 'subtitle-text';
+    cues.forEach((cue, position) => {
+      if (position) box.append('\n');
+      appendMarkup(box, cue.raw);
+    });
+    line.append(box);
+    container.append(line);
+  }
 }
 
 function formatSrtTime(milliseconds) {

@@ -3,61 +3,58 @@ const MINIMUM_FIT = 0.56;
 const SPEECH_CURVE_KEY = 'speech-curve';
 const SPEECH_CURVE_SCALE = 24;
 const MAX_UNDO_STEPS = 100;
+const MAX_SAVED_CURVES = 2;
+const DOUBT_LIMIT = 0.8;
 
-const session = {
-  videoFile: null,
-  subtitleName: '',
-  subtitleId: '',
-  cues: [],
-};
-let points = [];
-let baseOffset = 0;
-let audioSync = null;
-let speechCurve = null;
 let analyzedAudio = null;
 let activeAnalysis = null;
-let undoStack = [];
-let timeline = buildPointMap([], [], 0);
 
 const adjustmentKey = () =>
-  session.videoFile && session.subtitleId
-    ? `adjustment|${session.videoFile.name}|${session.videoFile.size}|${session.subtitleId}`
-    : null;
+  session.videoFile && track.id ? `adjustment|${session.videoFile.name}|${session.videoFile.size}|${track.id}` : null;
 
-const cueSpans = () => session.cues.map((cue) => [cue.start / 1000, cue.end / 1000]);
+const cueSpans = () => track.cues.map((cue) => [cue.start / 1000, cue.end / 1000]);
 
 function nearestCue(fileMs) {
-  return session.cues.reduce(
+  return track.cues.reduce(
     (best, cue) => (!best || Math.abs(cue.start - fileMs) < Math.abs(best.start - fileMs) ? cue : best),
     null,
   );
 }
 
 const pinnedOffsets = () =>
-  new Map(points.map((point) => [nearestCue(point.fileMs).index, (point.videoMs - baseOffset - point.fileMs) / 1000]));
+  new Map(
+    track.points.map((point) => [
+      nearestCue(point.fileMs).index,
+      (point.videoMs - track.baseOffset - point.fileMs) / 1000,
+    ]),
+  );
 
 const quantizeCurveValue = (value) => Math.max(0, Math.min(255, Math.round(value * SPEECH_CURVE_SCALE) + 128));
 const restoreCurveValue = (byte) => (byte - 128) / SPEECH_CURVE_SCALE;
 
+const savedCurves = () => [storage.getJson(SPEECH_CURVE_KEY) ?? []].flat();
+
 function loadSpeechCurve() {
-  const saved = storage.getJson(SPEECH_CURVE_KEY);
-  if (!saved || saved.id !== adjustmentKey()) return null;
+  const saved = savedCurves().find((curve) => curve.id === adjustmentKey());
+  if (!saved) return null;
   return Float32Array.from(atob(saved.data), (character) => restoreCurveValue(character.charCodeAt(0)));
 }
 
 function saveSpeechCurve(curve) {
   let data = '';
   for (const value of curve) data += String.fromCharCode(quantizeCurveValue(value));
-  storage.setJson(SPEECH_CURVE_KEY, { id: adjustmentKey(), data: btoa(data) });
+  const id = adjustmentKey();
+  const others = savedCurves().filter((saved) => saved.id !== id);
+  storage.setJson(SPEECH_CURVE_KEY, [{ id, data: btoa(data) }, ...others].slice(0, MAX_SAVED_CURVES));
 }
 
 function spreadCorrections(offsets, pins) {
   const corrections = [...pins]
-    .map(([index, offset]) => ({ start: session.cues[index].start, error: offset - offsets[index] }))
+    .map(([index, offset]) => ({ start: track.cues[index].start, error: offset - offsets[index] }))
     .sort((a, b) => a.start - b.start);
   if (!corrections.length) return [...offsets];
   return offsets.map((offset, i) => {
-    const { start } = session.cues[i];
+    const { start } = track.cues[i];
     const nextIndex = corrections.findIndex((correction) => correction.start >= start);
     if (nextIndex < 0) return offset + corrections.at(-1).error;
     if (nextIndex === 0) return offset + corrections[0].error;
@@ -69,15 +66,24 @@ function spreadCorrections(offsets, pins) {
 }
 
 function alignWithPins(pins) {
-  const { rate, center, reach } = audioSync;
+  const { rate, center, reach } = track.audioSync;
   const spans = cueSpans();
   const neededReach = [...pins].map(([i, pin]) => Math.abs(spans[i][0] * (1 - rate) + pin - center) + 5);
-  const options = { rate, center, reach: Math.max(reach, ...neededReach), pins };
-  return [...alignCues(speechCurve, spans, options).offsets].map((offset) => offset - SUBTITLE_LEAD);
+  const alignment = alignCues(track.speechCurve, spans, {
+    rate,
+    center,
+    reach: Math.max(reach, ...neededReach),
+    pins,
+  });
+  const doubt = estimateDoubt(track.speechCurve, spans, alignment, pins);
+  return {
+    offsets: [...alignment.offsets].map((offset) => offset - SUBTITLE_LEAD),
+    doubtful: [...doubt.keys()].filter((i) => doubt[i] > DOUBT_LIMIT && !pins.has(i)),
+  };
 }
 
 function keepCueOrder(offsets, pins) {
-  const starts = session.cues.map((cue) => cue.start / 1000);
+  const starts = track.cues.map((cue) => cue.start / 1000);
   const shown = offsets.map((offset, i) => starts[i] + offset);
   const spacing = (i) => Math.min(0.1, starts[i] - starts[i - 1]);
   for (let i = shown.length - 1; i > 0; i--) {
@@ -92,25 +98,34 @@ function keepCueOrder(offsets, pins) {
 function buildAudioMap() {
   const pins = pinnedOffsets();
   const pinsKey = JSON.stringify([...pins]);
-  if (audioSync.pinsKey !== pinsKey) {
-    const offsets = speechCurve ? alignWithPins(pins) : spreadCorrections(audioSync.offsets, pins);
-    audioSync = { ...audioSync, pinsKey, offsets: keepCueOrder(offsets, pins) };
+  const isDoubtMissing = track.speechCurve && !track.audioSync.doubtful;
+  if (track.audioSync.pinsKey !== pinsKey || isDoubtMissing) {
+    const { offsets, doubtful } = track.speechCurve
+      ? alignWithPins(pins)
+      : {
+          offsets: spreadCorrections(track.audioSync.offsets, pins),
+          doubtful: (track.audioSync.doubtful ?? []).filter((i) => !pins.has(i)),
+        };
+    track.audioSync = { ...track.audioSync, pinsKey, doubtful, offsets: keepCueOrder(offsets, pins) };
   }
-  const segments = session.cues.map((cue, i) => ({
+  const segments = track.cues.map((cue, i) => ({
     from: i ? cue.start : BEFORE_EVERYTHING,
     rate: 1,
-    offset: audioSync.offsets[i] * 1000 + baseOffset,
+    offset: track.audioSync.offsets[i] * 1000 + track.baseOffset,
   }));
-  return { rate: audioSync.rate, jumps: 0, isDrifting: false, segments };
+  return { rate: track.audioSync.rate, jumps: 0, isDrifting: false, segments };
 }
 
 function retimeCues() {
-  for (const cue of session.cues) {
-    cue.shownStart = toVideoTime(timeline.segments, cue.start);
-    cue.shownEnd = cue.shownStart + (cue.end - cue.start) * timeline.rate;
+  const { doubtful = [], confirmed = [] } = track.audioSync ?? {};
+  const openDoubts = new Set(doubtful.filter((i) => !confirmed.includes(i)));
+  for (const cue of track.cues) {
+    cue.isDoubtful = openDoubts.has(cue.index);
+    cue.shownStart = toVideoTime(track.timeline.segments, cue.start);
+    cue.shownEnd = cue.shownStart + (cue.end - cue.start) * track.timeline.rate;
   }
   let next = null;
-  for (const cue of session.cues.toReversed()) {
+  for (const cue of track.cues.toReversed()) {
     const overlapsInFile = next && cue.end > next.start + 100;
     if (next && !overlapsInFile && cue.shownEnd > next.shownStart) cue.shownEnd = next.shownStart;
     cue.isHidden = cue.shownEnd - cue.shownStart < 50;
@@ -118,53 +133,71 @@ function retimeCues() {
   }
 }
 
-function updateTimeline({ save = false } = {}) {
-  timeline = audioSync ? buildAudioMap() : buildPointMap(points, session.cues, baseOffset);
+function retimeTrack() {
+  track.timeline = track.audioSync ? buildAudioMap() : buildPointMap(track.points, track.cues, track.baseOffset);
   retimeCues();
+}
+
+function updateTimeline({ save = false } = {}) {
+  retimeTrack();
   updateCueList();
+  updateReview();
   invalidateSubtitles();
   updateSyncStatus(true);
-  byId('undo').disabled = !undoStack.length;
+  byId('undo').disabled = !track.undoStack.length;
   const key = adjustmentKey();
+  const { points, baseOffset, audioSync } = track;
   if (save && key) storage.setJson(key, { points, baseOffset, audioSync });
 }
 
-function restoreAdjustment() {
-  stopAnalysis();
-  undoStack = [];
+function loadAdjustment() {
   const saved = storage.getJson(adjustmentKey());
-  points = saved?.points ?? [];
-  baseOffset = saved?.baseOffset ?? 0;
-  audioSync = saved?.audioSync?.offsets?.length === session.cues.length ? saved.audioSync : null;
-  speechCurve = audioSync ? loadSpeechCurve() : null;
+  const hasMatchingOffsets = saved?.audioSync?.offsets?.length === track.cues.length;
+  track.undoStack = [];
+  track.points = saved?.points ?? [];
+  track.baseOffset = saved?.baseOffset ?? 0;
+  track.audioSync = hasMatchingOffsets ? saved.audioSync : null;
+  track.speechCurve = track.audioSync ? loadSpeechCurve() : null;
+  retimeTrack();
+}
+
+function restoreAdjustments() {
+  stopAnalysis();
+  const activeTrack = track;
+  for (const target of session.tracks) {
+    track = target;
+    loadAdjustment();
+  }
+  track = activeTrack;
   updateTimeline();
 }
 
 function applyChange(change) {
-  undoStack.push({ points, baseOffset, audioSync });
-  if (undoStack.length > MAX_UNDO_STEPS) undoStack.shift();
+  const { points, baseOffset, audioSync } = track;
+  track.undoStack.push({ points, baseOffset, audioSync });
+  if (track.undoStack.length > MAX_UNDO_STEPS) track.undoStack.shift();
   change();
   updateTimeline({ save: true });
 }
 
 function undoChange() {
-  if (!undoStack.length) return;
-  ({ points, baseOffset, audioSync } = undoStack.pop());
+  if (!track.undoStack.length) return;
+  Object.assign(track, track.undoStack.pop());
   updateTimeline({ save: true });
 }
 
 function resetAdjustment() {
   stopAnalysis();
   applyChange(() => {
-    points = [];
-    baseOffset = 0;
-    audioSync = null;
+    track.points = [];
+    track.baseOffset = 0;
+    track.audioSync = null;
   });
 }
 
 function addPoint(fileMs, videoMs) {
-  const existing = points.find((point) => Math.abs(point.fileMs - fileMs) < 1);
-  const others = points.filter(
+  const existing = track.points.find((point) => Math.abs(point.fileMs - fileMs) < 1);
+  const others = track.points.filter(
     (point) => Math.abs(point.fileMs - fileMs) >= 1 && nearestCue(point.fileMs)?.start !== fileMs,
   );
   const consistent = others.filter((point) => point.fileMs < fileMs === point.videoMs < videoMs);
@@ -173,55 +206,55 @@ function addPoint(fileMs, videoMs) {
   if (!accepted || accepted.fileMs !== previous?.fileMs) {
     accepted = previous && {
       fileMs: previous.fileMs,
-      rate: (toVideoTime(timeline.segments, fileMs) - previous.videoMs) / (fileMs - previous.fileMs),
+      rate: (toVideoTime(track.timeline.segments, fileMs) - previous.videoMs) / (fileMs - previous.fileMs),
     };
   }
   const isPlausible = accepted?.rate > 0.5 && accepted.rate < 2;
-  points = [...consistent, { fileMs, videoMs, accepted: isPlausible ? accepted : undefined }].sort(
+  track.points = [...consistent, { fileMs, videoMs, accepted: isPlausible ? accepted : undefined }].sort(
     (a, b) => a.fileMs - b.fileMs,
   );
   return others.length - consistent.length;
 }
 
 function markCue(cue) {
-  const { rate, jumps } = timeline;
+  const { rate, jumps } = track.timeline;
   let removedCount = 0;
   applyChange(() => {
     removedCount = addPoint(cue.start, video.currentTime * 1000);
   });
-  if (audioSync) return 'Line fixed, neighbors realigned';
+  if (track.audioSync) return 'Line fixed, neighbors realigned';
   if (removedCount) return 'Removed a conflicting sync point';
-  if (timeline.rate !== rate && timeline.rate !== 1) return 'Subtitle speed corrected';
-  if (timeline.jumps > jumps) return 'Fixed from this line onward';
+  if (track.timeline.rate !== rate && track.timeline.rate !== 1) return 'Subtitle speed corrected';
+  if (track.timeline.jumps > jumps) return 'Fixed from this line onward';
   return 'Subtitles synced';
 }
 
 function removePoint(cue) {
   applyChange(() => {
-    points = points.filter((point) => nearestCue(point.fileMs) !== cue);
-    if (!points.length && !audioSync) baseOffset = 0;
+    track.points = track.points.filter((point) => nearestCue(point.fileMs) !== cue);
+    if (!track.points.length && !track.audioSync) track.baseOffset = 0;
   });
 }
 
 function shiftSubtitles(milliseconds) {
   applyChange(() => {
-    if (audioSync) {
-      baseOffset += milliseconds;
-      points = points.map((point) => ({ ...point, videoMs: point.videoMs + milliseconds }));
-    } else if (!points.length) {
-      baseOffset += milliseconds;
-    } else if (points.length === 1) {
-      points = [{ fileMs: points[0].fileMs, videoMs: points[0].videoMs + milliseconds }];
+    if (track.audioSync) {
+      track.baseOffset += milliseconds;
+      track.points = track.points.map((point) => ({ ...point, videoMs: point.videoMs + milliseconds }));
+    } else if (!track.points.length) {
+      track.baseOffset += milliseconds;
+    } else if (track.points.length === 1) {
+      track.points = [{ fileMs: track.points[0].fileMs, videoMs: track.points[0].videoMs + milliseconds }];
     } else {
       const now = video.currentTime * 1000 + 1;
-      const cue = session.cues.findLast((item) => !item.isHidden && item.shownStart <= now) ?? session.cues[0];
+      const cue = track.cues.findLast((item) => !item.isHidden && item.shownStart <= now) ?? track.cues[0];
       addPoint(cue.start, cue.shownStart + milliseconds);
     }
   });
 }
 
 function nudgeSubtitles(milliseconds) {
-  if (!session.cues.length) {
+  if (!track.cues.length) {
     flash('No subtitles loaded');
     return;
   }
@@ -231,16 +264,17 @@ function nudgeSubtitles(milliseconds) {
 
 function currentShift() {
   const now = video.currentTime * 1000;
-  return now - toFileTime(timeline.segments, now);
+  return now - toFileTime(track.timeline.segments, now);
 }
 
 function describeSync(shift) {
   const parts = [];
-  if (audioSync) parts.push('Synced to audio');
-  if (points.length) parts.push(points.length > 1 ? `${points.length} sync points` : '1 sync point');
-  if (timeline.rate !== 1) parts.push(`speed corrected by ${(Math.abs(timeline.rate - 1) * 100).toFixed(1)}%`);
-  if (timeline.isDrifting) parts.push('drifting timing');
-  if (timeline.jumps) parts.push(timeline.jumps > 1 ? `${timeline.jumps} jumps` : '1 jump');
+  if (track.audioSync) parts.push('Synced to audio');
+  if (track.points.length) parts.push(track.points.length > 1 ? `${track.points.length} sync points` : '1 sync point');
+  if (track.timeline.rate !== 1)
+    parts.push(`speed corrected by ${(Math.abs(track.timeline.rate - 1) * 100).toFixed(1)}%`);
+  if (track.timeline.isDrifting) parts.push('drifting timing');
+  if (track.timeline.jumps) parts.push(track.timeline.jumps > 1 ? `${track.timeline.jumps} jumps` : '1 jump');
   if (parts.length) return parts.join(' · ');
   if (!shift) return 'Original file timing';
   return `Subtitles appear ${formatSeconds(Math.abs(shift))} s ${shift > 0 ? 'later' : 'earlier'}`;
@@ -249,11 +283,11 @@ function describeSync(shift) {
 function updateSyncStatus(force = false) {
   if (document.activeElement === offsetInput && !force) return;
   const shift = Math.round(currentShift()) || 0;
-  const isExact = timeline.rate === 1 && points.length < 2;
+  const isExact = track.timeline.rate === 1 && track.points.length < 2;
   const value = (shift > 0 ? '+' : '') + formatSeconds(isExact ? shift : Math.round(shift / 10) * 10);
   if (offsetInput.value !== value) offsetInput.value = value;
-  if (!activeAnalysis) byId('audio-sync').textContent = audioSync ? 'Sync to audio again' : 'Sync to audio';
-  byId('audio-sync').classList.toggle('button-primary', !audioSync);
+  if (!activeAnalysis) byId('audio-sync').textContent = track.audioSync ? 'Sync to audio again' : 'Sync to audio';
+  byId('audio-sync').classList.toggle('button-primary', !track.audioSync);
   const status = describeSync(shift);
   if (byId('sync-status').textContent !== status) byId('sync-status').textContent = status;
 }
@@ -295,14 +329,15 @@ async function syncToAudio() {
     updateSyncStatus(true);
     return;
   }
-  const { videoFile, cues } = session;
+  const { videoFile } = session;
+  const { cues } = track;
   if (!videoFile || !cues.length || !Number.isFinite(video.duration)) {
     flash('Open a video and subtitles first');
     return;
   }
   const analysis = Symbol('analysis');
   activeAnalysis = analysis;
-  const isCurrent = () => activeAnalysis === analysis && videoFile === session.videoFile && cues === session.cues;
+  const isCurrent = () => activeAnalysis === analysis && videoFile === session.videoFile && cues === track.cues;
   const showProgress = (text) => {
     if (isCurrent()) byId('audio-sync').textContent = text;
   };
@@ -327,11 +362,11 @@ async function syncToAudio() {
     });
     if (!isCurrent()) return;
     stopAnalysis();
-    speechCurve = result.curve.map((value) => restoreCurveValue(quantizeCurveValue(value)));
-    saveSpeechCurve(speechCurve);
+    track.speechCurve = result.curve.map((value) => restoreCurveValue(quantizeCurveValue(value)));
+    saveSpeechCurve(track.speechCurve);
     applyChange(() => {
       const { rate, center, reach, offsets } = result;
-      audioSync = { rate, center, reach, offsets: [...offsets] };
+      track.audioSync = { rate, center, reach, offsets: [...offsets] };
     });
     flash('Subtitles synced to audio');
     if (result.fit < MINIMUM_FIT) {

@@ -33,6 +33,7 @@ const PRESETS = {
     edge: 'netflix',
     background: 'transparent',
     position: 6,
+    second: 'above',
   },
   original: {
     baseSize: 4.2,
@@ -43,6 +44,7 @@ const PRESETS = {
     edge: 'strong',
     background: 'transparent',
     position: 6,
+    second: 'above',
   },
 };
 
@@ -99,6 +101,7 @@ function saveAppearance() {
 }
 
 function changeSetting(name, value) {
+  invalidateSubtitles();
   appearance.overrides[appearance.preset][name] = value;
   saveAppearance();
 }
