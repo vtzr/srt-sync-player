@@ -2,9 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadScripts } = require('./load-scripts');
 
-const { alignCues, alignToAudio, FRAME_SECONDS, BAND_COUNT } = loadScripts(
+const { alignCues, alignToAudio, estimateDoubt, FRAME_SECONDS, BAND_COUNT } = loadScripts(
   ['audio-features.js', 'aligner.js'],
-  ['alignCues', 'alignToAudio', 'FRAME_SECONDS', 'BAND_COUNT'],
+  ['alignCues', 'alignToAudio', 'estimateDoubt', 'FRAME_SECONDS', 'BAND_COUNT'],
 );
 
 function createRandom(seed) {
@@ -65,4 +65,16 @@ test('learns the speech profile from band energy', async () => {
   const result = await alignToAudio(bandEnergy, subtitles, new Map());
   assert.equal(result.rate, 1);
   assert.ok(medianError(result.offsets) < 0.2);
+});
+
+test('doubts lines where the speech is unclear', () => {
+  const [mutedStart, mutedEnd] = [500, 620];
+  const curve = createCurve(speech, 20);
+  curve.fill(0, mutedStart / FRAME_SECONDS, mutedEnd / FRAME_SECONDS);
+  const doubt = estimateDoubt(curve, subtitles, alignCues(curve, subtitles), new Map());
+  const average = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+  const isMuted = ([start]) => start > mutedStart + 20 && start < mutedEnd - 20;
+  const muted = average([...doubt].filter((_, i) => isMuted(speech[i])));
+  const clear = average([...doubt].filter((_, i) => speech[i][0] < mutedStart - 60));
+  assert.ok(muted > clear * 2);
 });

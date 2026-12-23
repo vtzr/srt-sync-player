@@ -3,6 +3,8 @@ const OFFSET_REACH = 60;
 const DRIFT_PENALTY = 100;
 const PIN_PENALTY = 2000;
 const LEARNING_ROUNDS = 5;
+const DOUBT_SOFTNESS = 30;
+const DOUBT_CEILING = 3;
 const ALIGNMENT_RATES = [1, 25 / 24, 24 / 25, 25 / 23.976, 23.976 / 25];
 
 const nextTask = () => new Promise((resolve) => setTimeout(resolve));
@@ -15,6 +17,30 @@ function createCurveIntegral(curve) {
     const frame = (seconds / FRAME_SECONDS) | 0;
     return cumulative[frame < 0 ? 0 : frame > count ? count : frame];
   };
+}
+
+function stepCostAfter(spans, i) {
+  const gap = Math.max(0.3, spans[i][0] - spans[i - 1][0]);
+  return (DRIFT_PENALTY * OFFSET_STEP) / Math.sqrt(gap);
+}
+
+function relaxScores(scores, moved, choices, stepCost) {
+  const count = scores.length;
+  let source = 0;
+  for (let j = 0; j < count; j++) {
+    if (scores[j] >= scores[source] - stepCost * (j - source)) source = j;
+    choices[j] = source;
+    moved[j] = scores[source] - stepCost * (j - source);
+  }
+  source = count - 1;
+  for (let j = count - 1; j >= 0; j--) {
+    if (scores[j] >= scores[source] - stepCost * (source - j)) source = j;
+    const score = scores[source] - stepCost * (source - j);
+    if (score > moved[j]) {
+      moved[j] = score;
+      choices[j] = source;
+    }
+  }
 }
 
 function alignCues(curve, spans, { rate = 1, center = 0, reach = OFFSET_REACH, pins } = {}) {
@@ -31,23 +57,7 @@ function alignCues(curve, spans, { rate = 1, center = 0, reach = OFFSET_REACH, p
     const end = start + (spans[i][1] - spans[i][0]) * rate;
     const pin = pins?.get(i);
     if (i) {
-      const gap = Math.max(0.3, spans[i][0] - spans[i - 1][0]);
-      const stepCost = (DRIFT_PENALTY * OFFSET_STEP) / Math.sqrt(gap);
-      let source = 0;
-      for (let j = 0; j < offsetCount; j++) {
-        if (scores[j] >= scores[source] - stepCost * (j - source)) source = j;
-        choices[j] = source;
-        moved[j] = scores[source] - stepCost * (j - source);
-      }
-      source = offsetCount - 1;
-      for (let j = offsetCount - 1; j >= 0; j--) {
-        if (scores[j] >= scores[source] - stepCost * (source - j)) source = j;
-        const score = scores[source] - stepCost * (source - j);
-        if (score > moved[j]) {
-          moved[j] = score;
-          choices[j] = source;
-        }
-      }
+      relaxScores(scores, moved, choices, stepCostAfter(spans, i));
       previousChoice.set(choices, i * offsetCount);
       [scores, moved] = [moved, scores];
     }
@@ -67,6 +77,59 @@ function alignCues(curve, spans, { rate = 1, center = 0, reach = OFFSET_REACH, p
     if (i) choice = previousChoice[i * offsetCount + choice];
   }
   return { score, offsets, rate, center, reach };
+}
+
+function estimateDoubt(curve, spans, { rate, center, reach, offsets }, pins) {
+  const integralAt = createCurveIntegral(curve);
+  const offsetCount = Math.round((2 * reach) / OFFSET_STEP) + 1;
+  const lowest = center - reach;
+  const ownScores = new Float32Array(spans.length * offsetCount);
+  const forward = new Float32Array(spans.length * offsetCount);
+  const choices = new Int32Array(offsetCount);
+  let scores = new Float64Array(offsetCount);
+  let moved = new Float64Array(offsetCount);
+  const step = (i) => {
+    relaxScores(scores, moved, choices, stepCostAfter(spans, i));
+    [scores, moved] = [moved, scores];
+  };
+
+  for (let i = 0; i < spans.length; i++) {
+    const start = spans[i][0] * rate + lowest;
+    const duration = (spans[i][1] - spans[i][0]) * rate;
+    const pin = pins.get(i);
+    if (i) step(i);
+    for (let j = 0; j < offsetCount; j++) {
+      const time = start + j * OFFSET_STEP;
+      let own = integralAt(time + duration) - integralAt(time);
+      if (pin !== undefined) own -= PIN_PENALTY * Math.abs(time - spans[i][0] - pin);
+      ownScores[i * offsetCount + j] = own;
+      scores[j] += own;
+    }
+    forward.set(scores, i * offsetCount);
+  }
+
+  const doubt = new Float64Array(spans.length);
+  scores.fill(0);
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const row = i * offsetCount;
+    const chosen = (offsets[i] - spans[i][0] * (rate - 1) - lowest) / OFFSET_STEP;
+    let best = -Infinity;
+    for (let j = 0; j < offsetCount; j++) best = Math.max(best, forward[row + j] + scores[j]);
+    let total = 0;
+    let deviation = 0;
+    for (let j = 0; j < offsetCount; j++) {
+      const loss = best - forward[row + j] - scores[j];
+      if (loss > 8 * DOUBT_SOFTNESS) continue;
+      const weight = Math.exp(-loss / DOUBT_SOFTNESS);
+      total += weight;
+      deviation += weight * Math.min(DOUBT_CEILING, Math.abs(j - chosen) * OFFSET_STEP);
+    }
+    doubt[i] = deviation / total;
+    if (!i) break;
+    for (let j = 0; j < offsetCount; j++) scores[j] += ownScores[row + j];
+    step(i);
+  }
+  return doubt;
 }
 
 function findGlobalOffset(curve, spans, rate) {
