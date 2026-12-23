@@ -7,7 +7,7 @@ const DECODE_SECONDS = 40;
 const FFT_SIZE = 1024;
 const FFT_HOP = DECODE_SAMPLE_RATE * FRAME_SECONDS;
 const SILENCE_DECIBELS = -150;
-const MINIMUM_COVERAGE = 0.3;
+const MINIMUM_COVERAGE = 0.6;
 
 class AudioUnavailableError extends Error {}
 
