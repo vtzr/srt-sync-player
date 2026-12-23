@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Watch a local video and sync its SRT subtitles to the audio." />
+    <title>SRT Sync Player</title>
+    <link rel="stylesheet" href="css/styles.css" />
+  </head>
+  <body>
+    <input type="file" id="video-file" accept="video/*,.mkv,.mp4,.mov,.webm,.m4v" hidden />
+    <input type="file" id="subtitle-file" accept=".srt" hidden />
+
+    <main id="welcome">
+      <div>
+        <h1>Open a video and its subtitles</h1>
+        <p>Drop both files here or choose them below. They never leave your computer.</p>
+        <div class="pickers">
+          <button class="picker" id="pick-video">
+            <span><b>Video</b><span class="picker-name">MP4, MKV, MOV or WebM</span></span>
+            <span class="button">Choose</span>
+          </button>
+          <button class="picker" id="pick-subtitles">
+            <span><b>Subtitles</b><span class="picker-name">.srt file</span></span>
+            <span class="button">Choose</span>
+          </button>
+        </div>
+        <button class="button button-primary" id="watch" hidden>Watch</button>
+      </div>
+    </main>
+
+    <div id="player" hidden>
+      <section id="stage" aria-label="Video">
+        <video id="video" playsinline></video>
+        <div id="subtitles-top" class="subtitles"></div>
+        <div id="subtitles-bottom" class="subtitles"></div>
+        <div id="flash" aria-hidden="true"></div>
+        <div id="title-bar"><span id="video-title"></span><span id="resolution"></span></div>
+        <div id="controls">
+          <div id="seek-container">
+            <div id="seek-tooltip"></div>
+            <input type="range" id="seek-bar" min="0" max="1" step="any" value="0" aria-label="Video position" />
+          </div>
+          <div class="control-row">
+            <button class="icon-button" id="play" title="Play or pause (Space)" aria-label="Play or pause"></button>
+            <button
+              class="icon-button"
+              id="skip-back"
+              title="Back 5 s (Left arrow). With Shift, 10 s"
+              aria-label="Back 5 seconds"
+            >
+              <svg viewBox="0 0 24 24">
+                <path d="M12 4a8.5 8.5 0 1 1-8.2 6.3M12 1 8.7 4 12 7" />
+                <text x="12" y="15.3" text-anchor="middle">5</text>
+              </svg>
+            </button>
+            <button
+              class="icon-button"
+              id="skip-forward"
+              title="Forward 5 s (Right arrow). With Shift, 10 s"
+              aria-label="Forward 5 seconds"
+            >
+              <svg viewBox="0 0 24 24">
+                <path d="M12 4a8.5 8.5 0 1 0 8.2 6.3M12 1l3.3 3L12 7" />
+                <text x="12" y="15.3" text-anchor="middle">5</text>
+              </svg>
+            </button>
+            <button
+              class="icon-button frame-button"
+              id="previous-frame"
+              title="Previous frame (comma)"
+              aria-label="Previous frame"
+            >
+              <svg viewBox="0 0 24 24"><path d="M17.5 6v12L9 12zM6 6v12" /></svg>
+            </button>
+            <button
+              class="icon-button frame-button"
+              id="next-frame"
+              title="Next frame (period)"
+              aria-label="Next frame"
+            >
+              <svg viewBox="0 0 24 24"><path d="M6.5 6v12L15 12zM18 6v12" /></svg>
+            </button>
+            <button class="icon-button" id="mute" title="Sound (M)" aria-label="Turn sound on or off"></button>
+            <input type="range" id="volume-bar" min="0" max="1" step="0.01" value="1" aria-label="Volume" />
+            <span id="clock">0:00 / 0:00</span>
+            <span class="spacer"></span>
+            <button id="toggle-panel" title="Subtitles (S)" aria-label="Subtitles" aria-expanded="false">
+              <svg width="26" height="26" viewBox="0 0 24 24">
+                <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+                <path d="M6 12h5M14 12h4M6 15.5h8M17 15.5h1" />
+              </svg>
+              <span>Subtitles</span>
+            </button>
+            <button class="icon-button" id="fullscreen" title="Fullscreen (F)" aria-label="Fullscreen">
+              <svg viewBox="0 0 24 24"><path d="M3.5 9V4.5H9M15 4.5h5.5V9M20.5 15v4.5H15M9 19.5H3.5V15" /></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <aside id="panel" aria-label="Subtitles" hidden>
+        <header>
+          <div class="tabs" role="tablist">
+            <button role="tab" id="sync-tab" aria-controls="sync-tab-panel" aria-selected="true">Sync</button>
+            <button role="tab" id="appearance-tab" aria-controls="appearance-tab-panel" aria-selected="false">
+              Appearance
+            </button>
+          </div>
+          <button class="icon-button" id="close-panel" aria-label="Close">
+            <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+        </header>
+
+        <div id="sync-tab-panel" role="tabpanel" aria-labelledby="sync-tab">
+          <div id="no-subtitles">
+            No subtitles open.
+            <button class="button button-primary" id="add-subtitles">Open subtitles</button>
+          </div>
+          <div id="sync-tools" hidden>
+            <div class="offset-controls">
+              <div class="offset-value">
+                <input id="offset-input" inputmode="decimal" value="0.00" aria-label="Offset in seconds" /><span
+                  >s</span
+                >
+              </div>
+              <div id="sync-status" aria-live="polite"></div>
+              <div class="nudge-buttons">
+                <button class="button" data-nudge="-500">−0.5</button>
+                <button class="button" data-nudge="-50" title="G key">−0.05</button>
+                <button class="button" data-nudge="50" title="H key">+0.05</button>
+                <button class="button" data-nudge="500">+0.5</button>
+              </div>
+              <div class="nudge-labels"><span>Earlier (G)</span><span>Later (H)</span></div>
+            </div>
+            <div class="audio-sync">
+              <button class="button button-primary" id="audio-sync">Sync to audio</button>
+            </div>
+            <p class="hint">
+              The player listens to the speech and times every line. If a line is still off, pause where it starts and
+              click <b>Now</b>.
+            </p>
+            <div id="cue-list"></div>
+            <div class="panel-footer">
+              <button class="button" id="undo" disabled>Undo</button>
+              <button class="button" id="reset">Reset</button>
+              <button class="button" id="change-subtitles">Change</button>
+              <button class="button" id="save-subtitles">Save .srt</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="appearance-tab-panel" role="tabpanel" aria-labelledby="appearance-tab" hidden>
+          <div class="presets">
+            <button data-preset="netflix"><b>Subtitle</b>Netflix</button>
+            <button data-preset="original"><b>Subtitle</b>Original</button>
+          </div>
+          <div class="setting">
+            <label for="setting-font">Font</label>
+            <select id="setting-font" data-setting="font"></select>
+          </div>
+          <div class="setting">
+            <label for="setting-size">Size</label>
+            <span class="setting-range"
+              ><input type="range" id="setting-size" data-setting="size" min="50" max="200" step="5" /><output></output
+            ></span>
+          </div>
+          <div class="setting">
+            <label for="setting-weight">Weight</label>
+            <select id="setting-weight" data-setting="weight">
+              <option value="400">Regular</option>
+              <option value="600">Semibold</option>
+              <option value="700">Bold</option>
+            </select>
+          </div>
+          <div class="setting">
+            <span>Color</span>
+            <span class="swatches">
+              <button data-color="#ffffff" aria-label="White"></button>
+              <button data-color="#ffd84d" aria-label="Yellow"></button>
+              <button data-color="#c9ccd3" aria-label="Gray"></button>
+              <button data-color="#7fe3ff" aria-label="Light blue"></button>
+              <button data-color="#8df09a" aria-label="Light green"></button>
+            </span>
+          </div>
+          <div class="setting">
+            <label for="setting-edge">Edge</label>
+            <select id="setting-edge" data-setting="edge">
+              <option value="netflix">Netflix shadow</option>
+              <option value="strong">Strong shadow</option>
+              <option value="outline">Black outline</option>
+              <option value="none">None</option>
+            </select>
+          </div>
+          <div class="setting">
+            <label for="setting-background">Background</label>
+            <select id="setting-background" data-setting="background">
+              <option value="transparent">None</option>
+              <option value="rgba(0,0,0,.6)">Translucent</option>
+              <option value="#000">Black</option>
+            </select>
+          </div>
+          <div class="setting">
+            <label for="setting-position">Height on screen</label>
+            <span class="setting-range"
+              ><input
+                type="range"
+                id="setting-position"
+                data-setting="position"
+                min="1"
+                max="30"
+                step="1" /><output></output
+            ></span>
+          </div>
+          <button class="button" id="appearance-reset">Restore this preset</button>
+        </div>
+      </aside>
+    </div>
+
+    <div id="notice" role="alert" hidden>
+      <span id="notice-message"></span>
+      <code id="notice-command" hidden></code>
+      <div>
+        <button class="button button-primary" id="notice-copy">Copy command</button>
+        <button class="button" id="notice-close">Close</button>
+      </div>
+    </div>
+
+    <script src="js/storage.js"></script>
+    <script src="js/dom.js"></script>
+    <script src="js/srt.js"></script>
+    <script src="js/point-map.js"></script>
+    <script src="js/audio-features.js"></script>
+    <script src="js/ac3.js"></script>
+    <script src="js/aligner.js"></script>
+    <script src="js/matroska.js"></script>
+    <script src="js/mp4.js"></script>
+    <script src="js/audio-reader.js"></script>
+    <script src="js/sync.js"></script>
+    <script src="js/cue-list.js"></script>
+    <script src="js/appearance.js"></script>
+    <script src="js/playback.js"></script>
+    <script src="js/main.js"></script>
+  </body>
+</html>
