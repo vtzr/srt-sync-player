@@ -197,10 +197,9 @@ async function demuxMatroska(file, analyzer, shouldStop) {
         const block = await read(dataStart, size.value);
         const relative = ((block[trackNumber.length] << 24) >> 16) | block[trackNumber.length + 1];
         const seconds = ((clusterTimestamp + relative) * timestampScale) / 1e9;
-        const data =
-          track.codec === AC3_CODEC
-            ? concatBytes(track.strippedHeader, block.subarray(trackNumber.length + 3))
-            : block.slice();
+        const data = DOLBY_CODECS.has(track.codec)
+          ? concatBytes(track.strippedHeader, block.subarray(trackNumber.length + 3))
+          : block.slice();
         await analyzer.push(seconds, data, clusterTimestamp);
       }
     }

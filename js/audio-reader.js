@@ -1,10 +1,13 @@
 const AC3_CODEC = 'A_AC3';
+const EAC3_CODEC = 'A_EAC3';
+const DOLBY_CODECS = new Set([AC3_CODEC, EAC3_CODEC]);
 const READ_WINDOW = 8 * 1024 * 1024;
 const DECODE_SAMPLE_RATE = 24000;
 const DECODE_SECONDS = 40;
 const FFT_SIZE = 1024;
 const FFT_HOP = DECODE_SAMPLE_RATE * FRAME_SECONDS;
 const SILENCE_DECIBELS = -150;
+const MINIMUM_COVERAGE = 0.3;
 
 class AudioUnavailableError extends Error {}
 
@@ -82,16 +85,21 @@ function createBandAnalyzer(duration) {
     if (frame >= 0 && frame < frameCount) energy.set(bands, frame * BAND_COUNT);
   };
 
-  const pushAc3 = (seconds, data) => {
+  const pushDolby = (seconds, data) => {
     let position = 0;
     let time = seconds;
     while (position + 8 < data.length) {
-      const header = readAc3Header(data, position);
+      const isEnhanced = isEac3(data, position);
+      const header = isEnhanced ? readEac3Header(data, position) : readAc3Header(data, position);
       if (!header) {
         position++;
         continue;
       }
-      if (readAc3BandEnergy(data.subarray(position, position + header.size + 8), bands)) store(time);
+      const frame = data.subarray(position, position + header.size + 8);
+      const isMeasured = isEnhanced
+        ? header.isMain && readEac3BandEnergy(frame, header, bands)
+        : readAc3BandEnergy(frame, bands);
+      if (isMeasured) store(time);
       time += header.duration;
       position += header.size;
     }
@@ -138,8 +146,8 @@ function createBandAnalyzer(duration) {
       track = info;
     },
     async push(seconds, data, clusterTimestamp) {
-      if (track.codec === AC3_CODEC) {
-        pushAc3(seconds, data);
+      if (DOLBY_CODECS.has(track.codec)) {
+        pushDolby(seconds, data);
         return;
       }
       if (!pending.length) pendingStart = seconds;
@@ -149,7 +157,7 @@ function createBandAnalyzer(duration) {
     async finish() {
       await decodePending();
       const measured = energy.reduce((count, value) => count + (Number.isNaN(value) ? 0 : 1), 0);
-      if (measured < energy.length * 0.3) throw new AudioUnavailableError(track.codec);
+      if (measured < energy.length * MINIMUM_COVERAGE) throw new AudioUnavailableError(track.codec);
       for (let i = 0; i < energy.length; i++) {
         if (Number.isNaN(energy[i])) energy[i] = i < BAND_COUNT ? SILENCE_DECIBELS : energy[i - BAND_COUNT];
       }

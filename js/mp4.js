@@ -82,6 +82,7 @@ function readAudioFormat(sampleTable) {
   const channels = readUint16(entry.data, 16) || 2;
   const sampleRate = readUint16(entry.data, 24) || 48000;
   if (entry.type === 'ac-3') return { codec: AC3_CODEC, codecPrivate: [], channels, sampleRate };
+  if (entry.type === 'ec-3') return { codec: EAC3_CODEC, codecPrivate: [], channels, sampleRate };
   if (entry.type !== 'mp4a') return { codec: entry.type, codecPrivate: [], channels, sampleRate };
   const descriptor = findNestedBox(entry.data.subarray(28 + (version === 1 ? 16 : 0)), 'esds');
   if (!descriptor) throw new AudioUnavailableError(entry.type);
@@ -163,8 +164,9 @@ async function demuxMp4(file, analyzer, shouldStop) {
       const milliseconds = Math.round(seconds * 1000);
       const clusterTimestamp = Math.floor(milliseconds / CLUSTER_MILLISECONDS) * CLUSTER_MILLISECONDS;
       const relative = milliseconds - clusterTimestamp;
-      const block =
-        format.codec === AC3_CODEC ? payload : concatBytes([0x81, relative >> 8, relative & 255, 0x80], payload);
+      const block = DOLBY_CODECS.has(format.codec)
+        ? payload
+        : concatBytes([0x81, relative >> 8, relative & 255, 0x80], payload);
       await analyzer.push(seconds, block, clusterTimestamp);
     }
     if (await shouldStop((chunk + 1) / chunkCount)) return;
